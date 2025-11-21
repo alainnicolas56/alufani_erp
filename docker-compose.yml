@@ -1,0 +1,141 @@
+version: "3.8"
+
+# Configuration Docker Compose pour ALUFANI ERP sur NAS TERRANAS
+services:
+  # Base de données MySQL
+  mysql:
+    image: mysql:8.0
+    container_name: alufani-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: Europe/Paris
+    ports:
+      - "3306:3306"
+    volumes:
+      # Persistance des données MySQL
+      - mysql_data:/var/lib/mysql
+      # Scripts d'initialisation
+      - ./database-setup.sql:/docker-entrypoint-initdb.d/01-database-setup.sql:ro
+      - ./init-database.sh:/docker-entrypoint-initdb.d/02-init-database.sh:ro
+      # Configuration MySQL optimisée
+      - ./mysql-config/my.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    networks:
+      - alufani-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "localhost",
+          "-u",
+          "root",
+          "-p$$MYSQL_ROOT_PASSWORD",
+        ]
+      timeout: 20s
+      retries: 10
+      interval: 10s
+      start_period: 30s
+    command:
+      - mysqld
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=100
+
+  # Application ALUFANI ERP
+  alufani-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alufani-erp
+    restart: unless-stopped
+    environment:
+      # Configuration de la base de données
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USERNAME: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+
+      # Configuration Stripe (si utilisé)
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+
+      # Configuration Clerk (authentification)
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY}
+
+      # Configuration de l'application
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: 1
+      PORT: 3000
+
+      # URL de base de l'application (ajustez selon votre configuration)
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+
+      # Clé JWT pour la sécurité
+      JWT_SECRET: ${JWT_SECRET}
+
+      # Timezone
+      TZ: Europe/Paris
+
+    ports:
+      - "3000:3000"
+    volumes:
+      # Logs de l'application
+      - ./logs:/app/logs
+      # Uploads et fichiers temporaires (si nécessaire)
+      - ./uploads:/app/uploads
+    networks:
+      - alufani-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      timeout: 10s
+      retries: 5
+      interval: 30s
+      start_period: 60s
+
+  # Service de sauvegarde automatique (optionnel)
+  backup:
+    image: mysql:8.0
+    container_name: alufani-backup
+    restart: "no"
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+    volumes:
+      - ./backups:/backups
+      - ./backup-script.sh:/backup-script.sh:ro
+    networks:
+      - alufani-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+    # Cette commande peut être lancée manuellement avec: docker-compose run backup
+    command: ["/backup-script.sh"]
+    profiles:
+      - backup
+
+# Définition des réseaux
+networks:
+  alufani-network:
+    driver: bridge
+    name: alufani-network
+
+# Définition des volumes persistants
+volumes:
+  mysql_data:
+    driver: local
+    name: alufani_mysql_data
